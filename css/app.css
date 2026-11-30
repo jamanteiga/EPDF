@@ -385,3 +385,22 @@ del { background: #fdd; color: #900; } ins { background: #d6f5d6; color: #060; t
 .parabar { flex-wrap: wrap; max-width: min(92vw, 720px); }
 .parabar button { display: inline-flex; align-items: center; gap: 4px; }
 .parabar .ic { width: 16px; height: 16px; }
+/* ---- botón Guardar con menú ---- */
+.savegrp { display: flex; align-items: center; margin: 0 4px; }
+.savegrp .tbtn.pri { margin: 0; border-radius: 10px 0 0 10px; }
+.savegrp .tbtn.pri.more { width: 30px; padding: 0; border-radius: 0 10px 10px 0; border-left: 1px solid rgba(255,255,255,.35); justify-content: center; }
+.savemenu { position: fixed; z-index: 80; background: var(--panel, #fff); border: 1px solid var(--line, #ddd); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.18); padding: 6px; min-width: 300px; }
+.savemenu button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; padding: 8px 10px; border-radius: 8px; text-align: left; font: inherit; color: var(--text, #111); }
+.savemenu button:hover { background: var(--accent-soft, #e8f5ec); }
+.savemenu span { flex: 1; display: flex; flex-direction: column; } .savemenu small { color: var(--muted, #6b7280); font-size: 12px; }
+.savemenu kbd { font: 11px system-ui; color: var(--muted, #6b7280); border: 1px solid var(--line, #ddd); border-radius: 4px; padding: 1px 5px; }
+.savemenu .ic { width: 18px; height: 18px; }
+body.nodoc #topact .savegrp { display: none; }
+/* ---- marcadores con niveles ---- */
+.bmi { gap: 2px; border-radius: 6px; }
+.bmi.cur { background: var(--accent-soft, #e8f5ec); }
+.bmi .bmx { width: 20px; flex: none; border: 0; background: none; color: var(--muted, #6b7280); font-size: 12px; padding: 0; }
+.bmi .bt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bmi .bpg { color: var(--muted, #6b7280); font-size: 11px; min-width: 22px; text-align: right; }
+.bmi .bmm { opacity: .55; } .bmi:hover .bmm { opacity: 1; }
+ul.bm ul.bm { padding-left: 14px; }

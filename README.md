@@ -51,6 +51,7 @@ Los documentos PDF/A (como los justificantes de la Xunta) muestran una **franja 
 ### Otras funciones
 - **Recuperación automática**: los documentos con cambios se guardan en el propio iPad cada pocos segundos; si Safari se cierra, al volver se ofrece *Recuperar documentos*.
 - **Segundo plano**: reducir tamaño, combinar, dividir, extraer texto y buscar en documentos grandes se ejecutan en un *Web Worker* sin bloquear la pantalla.
+- **Marcadores con niveles**: **Ctrl+B** (⌘B) añade un marcador de la página actual, con el título del encabezado de la página; se puede colocar dentro de otro para formar un índice. En el panel de marcadores, ⋯ permite meter dentro del anterior, sacar un nivel, subir, bajar, cambiar título o página y eliminar. Ctrl+B se reserva para ePDF, de modo que el navegador no abre con él su asistente ni sus favoritos.
 - **Buscar en todos los documentos**: en la barra de búsqueda, *Todos los documentos* muestra la lista de resultados con su contexto; al tocar uno se abre su pestaña.
 - **Idioma y tema**: *☰ Menú › Preferencias › Idioma de la interfaz* (Castellano / Galego) y *Tema* (Claro / Oscuro / Automático).
 

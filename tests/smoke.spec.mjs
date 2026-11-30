@@ -161,3 +161,56 @@ test("Ctrl+clic selecciona un párrafo y permite copiarlo y resaltarlo", async (
   const types = await page.evaluate(async () => { const d = await window.epdf.active.muDoc(); return d.loadPage(0).getAnnotations().map(a => a.getType()); });
   expect(types).toEqual(["Highlight"]);
 });
+
+test("Guardar como y Guardar una copia eligen dónde guardar", async ({ page }) => {
+  await page.addInitScript(() => {
+    window._written = [];
+    window.showSaveFilePicker = async (o) => ({ name: o.suggestedName.replace(/\.pdf$/, "") + "_x.pdf", createWritable: async () => ({ write: async (b) => window._written.push([o.suggestedName, b.length]), close: async () => {} }) });
+  });
+  await page.goto("/index.html");
+  await open(page, "form.pdf");
+  await page.locator('#topact [data-c="saveMenu"]').click();
+  await expect(page.locator(".savemenu")).toContainText("Guardar una copia");
+  await page.locator('.savemenu [data-c="saveCopy"]').click();
+  await expect.poll(() => page.evaluate(() => window._written.length)).toBe(1);
+  expect(await page.evaluate(() => window._written[0][0])).toBe("form (copia).pdf");
+  await expect(page.locator(".dtab.on")).toContainText("form.pdf");          // la copia no cambia el documento abierto
+  await page.locator('#topact [data-c="saveMenu"]').click(); await page.locator('.savemenu [data-c="saveAs"]').click();
+  await expect(page.locator(".dtab.on")).toContainText("form_x.pdf");        // Guardar como sí lo renombra
+  await page.locator('#topact [data-c="save"]').click();                     // Guardar: escribe en el mismo archivo
+  await expect.poll(() => page.evaluate(() => window._written.length)).toBe(3);
+});
+
+test("Guardar sin selector de carpeta descarga con el nombre indicado", async ({ page }) => {
+  await open(page, "form.pdf");
+  await cmd(page, "saveAs");
+  const dl = page.waitForEvent("download");
+  await modal(page, { name: "Informe final" });
+  expect((await dl).suggestedFilename()).toBe("Informe final.pdf");
+  await expect(page.locator(".dtab.on")).toContainText("Informe final.pdf");
+});
+
+test("Ctrl+B añade marcador de la página actual y se pueden anidar", async ({ page }) => {
+  await open(page, "form.pdf");
+  const tree = () => page.evaluate(async () => { const d = await window.epdf.active.muDoc(); const w = (l) => (l || []).map(o => o.title + (o.down ? "[" + w(o.down).join(",") + "]" : "")); return w(d.loadOutline()); });
+  // Ctrl+B en la página 1 → marcador principal
+  await page.evaluate(() => window.epdf.active.viewer.goTo(0)); await page.waitForTimeout(300);
+  const prevented = await page.evaluate(() => { const e = new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }); document.dispatchEvent(e); return e.defaultPrevented; });
+  expect(prevented).toBe(true);                                         // el navegador no recibe Ctrl+B
+  await expect(page.locator(".modal")).toContainText("Nuevo marcador");
+  await expect(page.locator('.modal [name="page"]')).toHaveValue("1");
+  await modal(page, { title: "Capítulo 1" });
+  // página 2 → dentro de «Capítulo 1»
+  await page.evaluate(() => window.epdf.active.viewer.goTo(1)); await page.waitForTimeout(400);
+  await page.keyboard.press("Control+b");
+  await expect(page.locator('.modal [name="page"]')).toHaveValue("2");
+  await modal(page, { title: "1.1 Datos", parent: "0" });
+  await page.keyboard.press("Control+b"); await modal(page, { title: "Anexo", page: 3 });
+  expect(await tree()).toEqual(["Capítulo 1[1.1 Datos]", "Anexo"]);
+  // panel: sacar «1.1 Datos» un nivel y volver a meterlo dentro
+  await expect(page.locator("#sidebar .bt")).toHaveCount(3);
+  await page.locator("#sidebar li li .bmm").first().click(); await page.locator('.bmmenu [data-a="out"]').click(); await page.waitForTimeout(600);
+  expect(await tree()).toEqual(["Capítulo 1", "1.1 Datos", "Anexo"]);
+  await cmd(page, "undo"); await page.waitForTimeout(600);
+  expect(await tree()).toEqual(["Capítulo 1[1.1 Datos]", "Anexo"]);
+});

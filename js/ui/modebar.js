@@ -56,7 +56,7 @@ export const MODES = [
 
 export const BACKSTAGE = [
   { id: "bs:open", label: "Abrir" }, { sep: 1 },
-  { id: "save", label: "Guardar" }, { id: "saveAs", label: "Guardar como…" }, { id: "optimize", label: "Guardar copia reducida" }, { sep: 1 },
+  { id: "save", label: "Guardar" }, { id: "saveAs", label: "Guardar como…" }, { id: "saveCopy", label: "Guardar una copia…" }, { id: "optimize", label: "Guardar copia reducida" }, { sep: 1 },
   { id: "blank", label: "Nuevo documento" }, { sep: 1 },
   { id: "print", label: "Imprimir" }, { id: "bs:export", label: "Exportar" }, { id: "share", label: "Compartir" }, { sep: 1 },
   { id: "props", label: "Propiedades del documento" }, { id: "rename", label: "Cambiar nombre" }, { sep: 1 },

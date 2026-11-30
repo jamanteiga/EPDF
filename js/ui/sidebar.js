@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { icon } from "./icons.js";
 import * as ui from "./dialogs.js";
-import { typeEs, listComments, deleteBookmark } from "../cmd/review.js";
+import { typeEs, listComments } from "../cmd/review.js";
+import * as BM from "../cmd/bookmarks.js";
 import { sigReportHtml, validate } from "../cmd/protect.js";
 import * as A from "../cmd/annot.js";
 import * as O from "../cmd/organize.js";
@@ -93,23 +94,51 @@ export class Sidebar {
 
   // ---------- marcadores ----------
   async fillBookmarks(d, c, act) {
-    act.innerHTML = `<button title="Añadir marcador" data-a="add">${icon("bookmark-plus")}</button>`;
-    act.querySelector("[data-a]").onclick = () => this.app.cmd("bmAdd");
-    const out = await d.pdf.getOutline();
-    if (!out?.length) { c.innerHTML = '<div class="empty">Sin marcadores.<br><small>Use «+» o Marcadores › Desde encabezados.</small></div>'; return; }
+    act.innerHTML = `<button title="Añadir marcador (Ctrl+B)" data-a="add">${icon("bookmark-plus")}</button><button title="Índice automático desde los encabezados" data-a="auto">${icon("heading")}</button><button title="Ordenar por página" data-a="sort">${icon("arrow-down-1-0")}</button><button title="Exportar a texto" data-a="exp">${icon("file-type")}</button>`;
+    act.querySelector('[data-a="add"]').onclick = () => BM.addBookmark(this.app);
+    act.querySelector('[data-a="auto"]').onclick = () => this.app.cmd("bmHeadings");
+    act.querySelector('[data-a="sort"]').onclick = () => BM.sortBookmarks(this.app);
+    act.querySelector('[data-a="exp"]').onclick = () => this.app.cmd("bmExport");
+    const tree = BM.readTree(await d.muDoc());
+    if (!tree.length) { c.innerHTML = `<div class="empty">Sin marcadores.<br><small>Pulse <b>Ctrl+B</b> para marcar la página actual, o ${icon("heading")} para crear el índice desde los encabezados.</small></div>`; return; }
+    this.bmClosed = this.bmClosed || new Set();
+    const cur = d.viewer?.current ?? 0; let curKey = null;
+    for (const x of BM.flat(tree)) if (x.b.page != null && x.b.page <= cur) curKey = x.path.join(".");
     const mk = (items, path) => {
       const ul = document.createElement("ul"); ul.className = "bm";
-      items.forEach((it, k) => {
-        const li = document.createElement("li"); const p = [...path, k];
-        li.innerHTML = `<div class="bmi"><span class="bt">${ui.esc(it.title)}</span><button class="mini" title="Eliminar">✕</button></div>`;
-        li.querySelector(".bt").onclick = () => d.viewer.linkService.goToDestination(it.dest);
-        li.querySelector(".mini").onclick = async () => { if (await ui.confirm("Eliminar marcador", `¿Eliminar «${ui.esc(it.title)}»${it.items?.length ? " y sus submarcadores" : ""}?`, "Eliminar", true)) { await deleteBookmark(this.app, p); } };
-        if (it.items?.length) li.appendChild(mk(it.items, p));
+      items.forEach((b, k) => {
+        const p = [...path, k], key = p.join("."), has = b.kids.length > 0, closed = this.bmClosed.has(key);
+        const li = document.createElement("li");
+        li.innerHTML = `<div class="bmi${key === curKey ? " cur" : ""}"><button class="bmx" ${has ? "" : "disabled"} aria-label="${closed ? "Desplegar" : "Plegar"}">${has ? (closed ? "▸" : "▾") : ""}</button><span class="bt" title="${ui.esc(b.title)}">${ui.esc(b.title)}</span><small class="bpg">${b.page != null ? b.page + 1 : ""}</small><button class="mini bmm" title="Opciones">⋯</button></div>`;
+        li.querySelector(".bt").onclick = () => { if (b.page != null) d.viewer.goTo(b.page); else if (b.uri && /^https?:/.test(b.uri)) window.open(b.uri, "_blank", "noopener"); };
+        li.querySelector(".bmx").onclick = () => { closed ? this.bmClosed.delete(key) : this.bmClosed.add(key); this.refresh(); };
+        li.querySelector(".bmm").onclick = (e) => this.bmMenu(e.currentTarget, p, b);
+        if (has && !closed) li.appendChild(mk(b.kids, p));
         ul.appendChild(li);
       });
       return ul;
     };
-    c.appendChild(mk(out, []));
+    c.appendChild(mk(tree, []));
+    const h = document.createElement("div"); h.className = "sm hint"; h.textContent = "Ctrl+B añade la página actual · ⋯ para anidar, mover o renombrar"; c.prepend(h);
+  }
+  bmMenu(anchor, path, b) {
+    document.querySelector(".bmmenu")?.remove();
+    const m = document.createElement("div"); m.className = "savemenu bmmenu";
+    const it = (a, ic, t) => `<button data-a="${a}">${icon(ic)}<span>${t}</span></button>`;
+    m.innerHTML = it("sub", "bookmark-plus", "Añadir submarcador (página actual)") + it("edit", "pencil", "Cambiar título o página…") + it("in", "indent-increase", "Meter dentro del anterior") + it("out", "indent-decrease", "Sacar un nivel") + it("up", "arrow-up", "Subir") + it("down", "arrow-down", "Bajar") + it("del", "trash-2", "Eliminar" + (b.kids.length ? " (con sus submarcadores)" : ""));
+    const r = anchor.getBoundingClientRect(); m.style.top = Math.min(innerHeight - 330, r.bottom + 4) + "px"; m.style.right = Math.max(8, innerWidth - r.right) + "px";
+    document.body.appendChild(m);
+    const off = (ev) => { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener("pointerdown", off, true); } };
+    setTimeout(() => document.addEventListener("pointerdown", off, true), 0);
+    m.onclick = async (e) => {
+      const a = e.target.closest("[data-a]")?.dataset.a; if (!a) return; m.remove(); document.removeEventListener("pointerdown", off, true);
+      if (a === "sub") return BM.addBookmark(this.app, path);
+      if (a === "edit") return BM.renameBookmark(this.app, path);
+      if (a === "in") return BM.indentBookmark(this.app, path);
+      if (a === "out") return BM.outdentBookmark(this.app, path);
+      if (a === "up" || a === "down") return BM.moveBookmark(this.app, path, a === "up" ? -1 : 1);
+      if (a === "del" && await ui.confirm("Eliminar marcador", `¿Eliminar «${ui.esc(b.title)}»${b.kids.length ? " y sus submarcadores" : ""}?`, "Eliminar", true)) return BM.deleteBookmark(this.app, path);
+    };
   }
 
   // ---------- comentarios (con respuestas y estado de revisión) ----------

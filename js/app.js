@@ -21,7 +21,7 @@ import * as MS from "./cmd/measure.js";
 import * as PL from "./cmd/plans.js";
 import { initI18n, applyTheme } from "./ui/i18n.js";
 
-export const VERSION = "1.3.1";
+export const VERSION = "1.3.3";
 const SOURCE_URL = "https://github.com/jamanteiga/EPDF"; // URL pública del código fuente (obligación AGPL)
 
 // ---------------- archivos recientes (IndexedDB) ----------------
@@ -200,8 +200,21 @@ class App {
   setupTop() {
     const t = document.getElementById("topact");
     const btn = (c, ic, label, cls = "tbtn") => `<button class="${cls}" data-c="${c}" title="${label}" aria-label="${label}">${icon(ic)}${cls.includes("pri") ? "<span>" + label + "</span>" : ""}</button>`;
-    t.innerHTML = btn("find", "search", "Buscar") + btn("undo", "undo-2", "Deshacer") + btn("redo", "redo-2", "Rehacer") + btn("share", "share", "Compartir") + btn("save", "save", "Guardar", "tbtn pri") + btn("menu", "menu", "Menú");
-    t.querySelectorAll("[data-c]").forEach(b => b.onclick = () => b.dataset.c === "menu" ? this.backstage.open("open") : this.cmd(b.dataset.c));
+    t.innerHTML = btn("find", "search", "Buscar") + btn("undo", "undo-2", "Deshacer") + btn("redo", "redo-2", "Rehacer") + btn("share", "share", "Compartir") + `<span class="savegrp">${btn("save", "save", "Guardar", "tbtn pri")}<button class="tbtn pri more" data-c="saveMenu" title="Más opciones de guardado" aria-label="Más opciones de guardado">${icon("chevron-down")}</button></span>` + btn("menu", "menu", "Menú");
+    t.querySelectorAll("[data-c]").forEach(b => b.onclick = (e) => b.dataset.c === "menu" ? this.backstage.open("open") : b.dataset.c === "saveMenu" ? this.saveMenu(b) : this.cmd(b.dataset.c));
+  }
+  saveMenu(anchor) {
+    document.querySelector(".savemenu")?.remove();
+    const m = document.createElement("div"); m.className = "savemenu";
+    const hasHandle = !!this.active?.handle?.createWritable;
+    m.innerHTML = `<button data-c="save">${icon("save")}<span>Guardar<small>${hasHandle ? "en el archivo original" : "eligiendo dónde"}</small></span><kbd>Ctrl+S</kbd></button>
+      <button data-c="saveAs">${icon("file-output")}<span>Guardar como…<small>otro nombre o carpeta</small></span><kbd>Ctrl+Mayús+S</kbd></button>
+      <button data-c="saveCopy">${icon("copy-plus")}<span>Guardar una copia…<small>nuevo PDF; se sigue editando el actual</small></span></button>
+      <button data-c="optimize">${icon("package")}<span>Guardar copia reducida…<small>menos peso</small></span></button>`;
+    const r = anchor.getBoundingClientRect(); m.style.top = r.bottom + 6 + "px"; m.style.right = Math.max(8, innerWidth - r.right) + "px";
+    document.body.appendChild(m);
+    m.onclick = (e) => { const c = e.target.closest("[data-c]")?.dataset.c; if (!c) return; m.remove(); this.cmd(c); };
+    setTimeout(() => document.addEventListener("pointerdown", function off(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener("pointerdown", off, true); } }, true), 0);
   }
   /** Ajusta el margen superior del documento a la altura de la barra de modos flotante */
   relayout() {
@@ -307,10 +320,14 @@ class App {
     main.addEventListener("drop", (e) => { if (!e.dataTransfer?.files?.length) return; e.preventDefault(); document.body.classList.remove("dropping"); this.openFiles([...e.dataTransfer.files]); });
   }
   setupKeys() {
+    // Ctrl/⌘+B es de ePDF (marcadores): se bloquea siempre para que el navegador no abra su asistente ni sus favoritos
+    window.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "b") e.preventDefault(); }, true);
     document.addEventListener("keydown", (e) => {
       if (document.querySelector(".modal-bg")) return;
       const tag = document.activeElement?.tagName; const typing = /INPUT|TEXTAREA|SELECT/.test(tag) || document.activeElement?.isContentEditable;
       const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
+      // Ctrl/⌘+B: marcador de la página actual (y se impide que el navegador lo use para su asistente o favoritos)
+      if (mod && k === "b" && !e.altKey) { e.preventDefault(); e.stopPropagation(); if (!typing && this.active) { this.sidebar.open("bookmarks"); this.cmd("bmAdd"); } return; }
       const map = { o: "open", s: e.shiftKey ? "saveAs" : "save", p: "print", f: "find", w: "close" };
       if (mod && map[k]) { e.preventDefault(); return this.cmd(map[k]); }
       if (mod && !typing && k === "z") { e.preventDefault(); return this.cmd(e.shiftKey ? "redo" : "undo"); }
@@ -329,20 +346,58 @@ class App {
 
   // ---------------- guardar / exportar ----------------
   async outputBytes(d = this.active) { const b = await d.currentBytes(); return PR.applyProtection(d, b); }
-  async save(as = false) {
+  /**
+   * Guardar ("save"), Guardar como ("as") o Guardar una copia ("copy").
+   * En Chrome/Edge de ordenador se usa el selector de archivos del sistema (permite elegir carpeta);
+   * en Safari/iPad y Firefox se descarga o se comparte, que es lo que permiten esos navegadores.
+   */
+  async save(mode = "save") {
+    if (mode === true) mode = "as"; if (mode === false) mode = "save";
     const d = this.active; if (!d) return;
-    let name = d.name;
-    if (as) { const n = await ui.prompt("Guardar como", "Nombre del archivo:", d.name); if (!n) return; name = /\.pdf$/i.test(n) ? n : n + ".pdf"; }
+    const picker = !!window.showSaveFilePicker;
+    // Guardar sobre el archivo original (si se abrió con permiso de escritura)
+    if (mode === "save" && picker && d.handle?.createWritable) {
+      try {
+        let perm = await d.handle.queryPermission?.({ mode: "readwrite" });
+        if (perm !== "granted") perm = await d.handle.requestPermission?.({ mode: "readwrite" });
+        if (perm === "granted" || perm === undefined) {
+          const out = await ui.run("Guardando…", () => this.outputBytes(d)); if (!out) return;
+          const w = await d.handle.createWritable(); await w.write(out); await w.close();
+          d.markSaved(); Recent.put(d.name, out); return ui.toast(`Guardado en el archivo original: ${d.name}`, "ok");
+        }
+      } catch (e) { if (e.name === "AbortError") return; console.warn("guardar", e); }
+      mode = "as"; // sin permiso: se pregunta dónde guardar
+    }
+    if (mode === "save" && !d.handle) mode = picker ? "as" : "save";
+    const base = d.name.replace(/\.pdf$/i, "");
+    const suggested = mode === "copy" ? `${base} (copia).pdf` : d.name;
+    if (picker) {
+      let h;
+      try {
+        h = await window.showSaveFilePicker({ suggestedName: suggested, id: "epdf-guardar", ...(d.handle ? { startIn: d.handle } : {}), types: [{ description: "Documento PDF", accept: { "application/pdf": [".pdf"] } }] });
+      } catch (e) { if (e.name === "AbortError") return; h = null; console.warn("selector", e); }
+      if (h) {
+        const out = await ui.run("Guardando…", () => this.outputBytes(d)); if (!out) return;
+        try { const w = await h.createWritable(); await w.write(out); await w.close(); }
+        catch (e) { return ui.alert("Guardar", `No se pudo escribir el archivo: ${ui.esc(e.message)}`); }
+        if (mode === "copy") { Recent.put(h.name, out); return ui.toast(`Copia guardada: ${h.name}`, "ok"); }
+        d.handle = h; d.name = h.name || suggested; d.markSaved(); Recent.put(d.name, out); this.renderTabs();
+        return ui.toast(`Guardado: ${d.name}`, "ok");
+      }
+    }
+    // Navegadores sin selector de carpeta (Safari/iPad, Firefox): nombre + descargar o compartir
+    const ios = AF.isMobile();
+    const r = await ui.form(mode === "copy" ? "Guardar una copia" : mode === "as" ? "Guardar como" : "Guardar", [
+      { name: "name", label: "Nombre del archivo", value: suggested },
+      ...(ios || navigator.canShare ? [{ name: "how", label: "Destino", type: "select", value: ios ? "share" : "download", options: [["share", ios ? "Elegir carpeta (Compartir › Guardar en Archivos)" : "Compartir…"], ["download", ios ? "Carpeta Descargas" : "Carpeta de descargas del navegador"]] }] : []),
+    ], { okText: "Guardar", intro: `<small>${ios ? "En iPad, para elegir la carpeta use <b>Guardar en Archivos</b> en la hoja de Compartir." : "Este navegador no permite a las páginas web elegir carpeta: el PDF va a la carpeta de descargas. Para que pregunte dónde guardar, use <b>Chrome</b> o <b>Edge</b>, o en Firefox active <b>Ajustes › General › Archivos y aplicaciones › Preguntar siempre dónde guardar los archivos</b>."}</small>` });
+    if (!r || !r.name.trim()) return;
+    const name = /\.pdf$/i.test(r.name.trim()) ? r.name.trim() : r.name.trim() + ".pdf";
     const out = await ui.run("Preparando…", () => this.outputBytes(d)); if (!out) return;
-    try {
-      if (window.showSaveFilePicker) {
-        let h = !as && d.handle && d.handle.createWritable ? d.handle : null;
-        if (!h) h = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: "PDF", accept: { "application/pdf": [".pdf"] } }] });
-        const w = await h.createWritable(); await w.write(out); await w.close(); d.handle = h; name = h.name || name;
-      } else download(out, name);
-    } catch (e) { if (e.name === "AbortError") return; download(out, name); }
-    if (as) d.name = name;
-    d.markSaved(); Recent.put(name, out); ui.toast("Guardado: " + name, "ok");
+    if (r.how === "share") { try { if (await shareFile(out, name)) { if (mode !== "copy") { d.name = name; d.markSaved(); this.renderTabs(); } Recent.put(name, out); return; } } catch (e) { if (e.name === "AbortError") return; } }
+    download(out, name);
+    if (mode !== "copy") { d.name = name; d.markSaved(); this.renderTabs(); }
+    Recent.put(name, out); ui.toast(`Descargado: ${name}`, "ok");
   }
   async share() {
     const d = this.active; if (!d) return;
@@ -423,7 +478,7 @@ class App {
   }
   help() {
     ui.modal("Manual rápido", `<div class="msg help">
-      <h4>Abrir y guardar</h4><p><b>☰ Menú › Abrir</b> o el botón «+». Puede tener varios PDF abiertos en pestañas. <b>Guardar</b> descarga el PDF (en iPad: Archivos › Descargas); <b>Compartir</b> abre la hoja de iPadOS para «Guardar en Archivos», Mail, AirDrop…</p>
+      <h4>Abrir y guardar</h4><p><b>☰ Menú › Abrir</b> o el botón «+». Puede tener varios PDF abiertos en pestañas. <b>Guardar</b> escribe en el archivo original si se abrió desde el disco; si no, pregunta dónde guardarlo. La flecha junto a Guardar ofrece <b>Guardar como…</b> (otro nombre o carpeta) y <b>Guardar una copia…</b> (nuevo PDF). En Chrome/Edge se elige la carpeta; en iPad, con Compartir › Guardar en Archivos; <b>Compartir</b> abre la hoja de iPadOS para «Guardar en Archivos», Mail, AirDrop…</p>
       <h4>Desplazarse y zoom</h4><p>Herramienta <b>Mano</b>: arrastre con un dedo. Pellizque para ampliar. Con otras herramientas activas, un dedo dibuja.</p>
       <h4>Comentar</h4><p>Elija la herramienta y arrastre sobre la página. <b>Seleccionar comentarios</b>: toque un comentario para moverlo, cambiar el color, editar el texto o eliminarlo.</p>
       <h4>Editar texto</h4><p><b>Editar › Editar texto</b>: toque una línea, modifíquela y pulse Intro. El texto antiguo se elimina realmente del PDF y se escribe el nuevo con una fuente estándar parecida.</p>
@@ -432,7 +487,7 @@ class App {
       <h4>PDF/A</h4><p>Si el documento es PDF/A, se muestra un aviso ámbar y se pide confirmación antes de modificarlo.</p></div>`, [{ text: "Cerrar", value: null, primary: true }], { wide: true });
   }
   shortcuts() {
-    ui.alert("Atajos de teclado", `<table class="kv"><tr><td>⌘/Ctrl + O</td><td>Abrir</td></tr><tr><td>⌘/Ctrl + S</td><td>Guardar</td></tr><tr><td>⌘/Ctrl + ⇧ + S</td><td>Guardar como</td></tr><tr><td>⌘/Ctrl + Z / Y</td><td>Deshacer / Rehacer</td></tr><tr><td>Ctrl/⌘ + clic</td><td>Seleccionar el párrafo (Mayús para añadir más)</td></tr><tr><td>⌘/Ctrl + C / X / V</td><td>Copiar / Cortar / Pegar comentario o páginas</td></tr><tr><td>⌘/Ctrl + F</td><td>Buscar</td></tr><tr><td>⌘/Ctrl + P</td><td>Imprimir</td></tr><tr><td>⌘/Ctrl + + / − / 0</td><td>Acercar / Alejar / Ajustar</td></tr><tr><td>⌘/Ctrl + W</td><td>Cerrar documento</td></tr><tr><td>H / V</td><td>Mano / Selección de texto</td></tr><tr><td>Supr</td><td>Eliminar comentario seleccionado</td></tr><tr><td>Intro / doble toque</td><td>Terminar perímetro o área</td></tr><tr><td>Esc</td><td>Volver a la herramienta Mano</td></tr></table>`);
+    ui.alert("Atajos de teclado", `<table class="kv"><tr><td>⌘/Ctrl + O</td><td>Abrir</td></tr><tr><td>⌘/Ctrl + S</td><td>Guardar</td></tr><tr><td>⌘/Ctrl + ⇧ + S</td><td>Guardar como</td></tr><tr><td>⌘/Ctrl + Z / Y</td><td>Deshacer / Rehacer</td></tr><tr><td>Ctrl/⌘ + clic</td><td>Seleccionar el párrafo (Mayús para añadir más)</td></tr><tr><td>⌘/Ctrl + C / X / V</td><td>Copiar / Cortar / Pegar comentario o páginas</td></tr><tr><td>⌘/Ctrl + B</td><td>Añadir marcador de la página actual</td></tr><tr><td>⌘/Ctrl + F</td><td>Buscar</td></tr><tr><td>⌘/Ctrl + P</td><td>Imprimir</td></tr><tr><td>⌘/Ctrl + + / − / 0</td><td>Acercar / Alejar / Ajustar</td></tr><tr><td>⌘/Ctrl + W</td><td>Cerrar documento</td></tr><tr><td>H / V</td><td>Mano / Selección de texto</td></tr><tr><td>Supr</td><td>Eliminar comentario seleccionado</td></tr><tr><td>Intro / doble toque</td><td>Terminar perímetro o área</td></tr><tr><td>Esc</td><td>Volver a la herramienta Mano</td></tr></table>`);
   }
 
   // ---------------- despachador de órdenes ----------------
@@ -453,8 +508,9 @@ class App {
         case "openUrl": return this.openUrl();
         case "bs:open": return this.backstage.open("open");
         case "bs:export": return this.backstage.open("export");
-        case "save": return this.save(false);
-        case "saveAs": return this.save(true);
+        case "save": return this.save("save");
+        case "saveAs": return this.save("as");
+        case "saveCopy": return this.save("copy");
         case "share": case "mail": return this.share();
         case "print": return this.print();
         case "blank": return this.blank();
@@ -569,7 +625,7 @@ class App {
         case "countCat": return PL.setCountCategory(this);
         case "countReport": return PL.countReport(this);
         case "measExport": return PL.exportMeasures(this);
-        case "bmAdd": return R.addBookmark(this);
+        case "bmAdd": return (await import("./cmd/bookmarks.js")).addBookmark(this);
         case "bmHeadings": return R.bookmarksFromHeadings(this);
         case "bmExport": return R.exportBookmarks(this);
         case "a11y": return R.accessibilityCheck(this);
