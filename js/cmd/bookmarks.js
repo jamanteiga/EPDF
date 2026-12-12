@@ -11,7 +11,7 @@ export function readTree(doc) {
 }
 export function writeTree(doc, tree) {
   const it = doc.outlineIterator(); let n = 0; while (it.item() && n++ < 100000) it.delete();
-  const link = (p) => doc.formatLinkURI({ type: "XYZ", chapter: 0, page: p, x: 0, y: 0, width: 0, height: 0, zoom: 0 });
+  const link = (p) => doc.formatLinkURI({ type: "FitH", chapter: 0, page: p, x: 0, y: 0, width: 0, height: 0, zoom: 0 });
   const w = (items) => { for (const b of items) { it.insert({ title: b.title, uri: b.uri || link(b.page ?? 0), open: b.open !== false }); if (b.kids?.length) { it.prev(); it.down(); w(b.kids); it.up(); it.next(); } } };
   w(tree);
 }

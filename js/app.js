@@ -21,7 +21,7 @@ import * as MS from "./cmd/measure.js";
 import * as PL from "./cmd/plans.js";
 import { initI18n, applyTheme } from "./ui/i18n.js";
 
-export const VERSION = "1.3.3";
+export const VERSION = "1.4.0";
 const SOURCE_URL = "https://github.com/jamanteiga/EPDF"; // URL pública del código fuente (obligación AGPL)
 
 // ---------------- archivos recientes (IndexedDB) ----------------
@@ -101,8 +101,9 @@ class App {
     });
     if (!d) return null;
     if (recent && !d.wasEncrypted) Recent.put(name, bytes);
-    if (d.wasEncrypted) ui.toast("Documento protegido abierto. Al guardar quedará sin contraseña salvo que use Firmar › Contraseña.", "info", 6000);
+    if (d.wasEncrypted) ui.toast(d.pubsec ? "Documento cifrado con certificados abierto. Al guardar quedará sin cifrar salvo que use Firmar › Cifrar cert." : "Documento protegido abierto. Al guardar quedará sin contraseña salvo que use Firmar › Contraseña.", "info", 7000);
     if (d.sigCount) PR.validate(this, true).catch(() => {});
+    import("./cmd/sigreq.js").then(m => m.onOpened(this, d)).catch(() => {}); // ¿PDF devuelto de una solicitud de firma?
     return d;
   }
   activate(d) {
@@ -176,7 +177,7 @@ class App {
       e.innerHTML = `<span>${!res ? "🔏 Documento con " + d.sigCount + " firma(s) digital(es)" : ok ? (!whole ? "⚠ Firmas válidas, pero hay cambios posteriores a la última firma" : trusted ? "✔ Firmado · firmas válidas de emisores de confianza" : "✔ Firmas válidas · ⚠ emisor no reconocido") : "✖ Al menos una firma NO es válida"}${names ? " — " + ui.esc(names) : ""}</span><button class="btn">Panel de firmas</button>`;
       e.querySelector("button").onclick = () => this.sidebar.open("sigs"); b.appendChild(e);
     }
-    if (d.protection) { const e = document.createElement("div"); e.className = "ban info"; e.innerHTML = "<span>🔒 Se cifrará con contraseña al guardar.</span>"; b.appendChild(e); }
+    if (d.protection) { const e = document.createElement("div"); e.className = "ban info"; e.innerHTML = d.protection.kind === "cert" ? `<span>🔐 Se cifrará al guardar para ${d.protection.recipients.length} certificado(s).</span>` : "<span>🔒 Se cifrará con contraseña al guardar.</span>"; b.appendChild(e); }
   }
 
   // ---------------- barra de estado ----------------
@@ -228,6 +229,8 @@ class App {
     s.classList.toggle("nodoc", !d);
     if (!d) return;
     s.querySelector(".st-page").value = (v.current || 0) + 1; s.querySelector(".st-of").textContent = "/ " + d.numPages;
+    if (d._labelsPdf !== d.pdf) { d._labelsPdf = d.pdf; d.labels = null; d.pdf.getPageLabels().then(l => { d.labels = l && l.some((x, k) => x !== String(k + 1)) ? l : null; if (d === this.active) this.updateStatus?.(); }).catch(() => {}); }
+    const lab = d.labels?.[v.current || 0]; s.querySelector(".st-of").textContent = "/ " + d.numPages + (lab ? ` · «${lab}»` : "");
     const z = s.querySelector(".st-z"); const pct = Math.round(v.scale * 100);
     let opt = [...z.options].find(o => o.value === String(pct)); if (!opt) { opt = z.options[0]; opt.textContent = pct + "%"; opt.value = ""; } z.value = opt.value; if (!opt.value) z.selectedIndex = 0;
     s.querySelector(".st-flags").innerHTML = [d.pdfa ? `<span class="flag">${d.pdfa}</span>` : "", d.sigCount ? `<span class="flag">🔏 ${d.sigCount}</span>` : "", d.protection ? '<span class="flag">🔒</span>' : "", d.dirty ? '<span class="flag mod">modificado</span>' : ""].join("");
@@ -320,12 +323,16 @@ class App {
     main.addEventListener("drop", (e) => { if (!e.dataTransfer?.files?.length) return; e.preventDefault(); document.body.classList.remove("dropping"); this.openFiles([...e.dataTransfer.files]); });
   }
   setupKeys() {
+    import("./ui/custom.js").then(m => { this._custom = m; }).catch(() => {});
     // Ctrl/⌘+B es de ePDF (marcadores): se bloquea siempre para que el navegador no abra su asistente ni sus favoritos
     window.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "b") e.preventDefault(); }, true);
     document.addEventListener("keydown", (e) => {
       if (document.querySelector(".modal-bg")) return;
       const tag = document.activeElement?.tagName; const typing = /INPUT|TEXTAREA|SELECT/.test(tag) || document.activeElement?.isContentEditable;
       const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
+      // atajos propios (Personalizar) antes que los de ePDF
+      const own = this._custom?.userCommandFor(e, typing);
+      if (own) { e.preventDefault(); e.stopPropagation(); return this.cmd(own); }
       // Ctrl/⌘+B: marcador de la página actual (y se impide que el navegador lo use para su asistente o favoritos)
       if (mod && k === "b" && !e.altKey) { e.preventDefault(); e.stopPropagation(); if (!typing && this.active) { this.sidebar.open("bookmarks"); this.cmd("bmAdd"); } return; }
       const map = { o: "open", s: e.shiftKey ? "saveAs" : "save", p: "print", f: "find", w: "close" };
@@ -487,7 +494,7 @@ class App {
       <h4>PDF/A</h4><p>Si el documento es PDF/A, se muestra un aviso ámbar y se pide confirmación antes de modificarlo.</p></div>`, [{ text: "Cerrar", value: null, primary: true }], { wide: true });
   }
   shortcuts() {
-    ui.alert("Atajos de teclado", `<table class="kv"><tr><td>⌘/Ctrl + O</td><td>Abrir</td></tr><tr><td>⌘/Ctrl + S</td><td>Guardar</td></tr><tr><td>⌘/Ctrl + ⇧ + S</td><td>Guardar como</td></tr><tr><td>⌘/Ctrl + Z / Y</td><td>Deshacer / Rehacer</td></tr><tr><td>Ctrl/⌘ + clic</td><td>Seleccionar el párrafo (Mayús para añadir más)</td></tr><tr><td>⌘/Ctrl + C / X / V</td><td>Copiar / Cortar / Pegar comentario o páginas</td></tr><tr><td>⌘/Ctrl + B</td><td>Añadir marcador de la página actual</td></tr><tr><td>⌘/Ctrl + F</td><td>Buscar</td></tr><tr><td>⌘/Ctrl + P</td><td>Imprimir</td></tr><tr><td>⌘/Ctrl + + / − / 0</td><td>Acercar / Alejar / Ajustar</td></tr><tr><td>⌘/Ctrl + W</td><td>Cerrar documento</td></tr><tr><td>H / V</td><td>Mano / Selección de texto</td></tr><tr><td>Supr</td><td>Eliminar comentario seleccionado</td></tr><tr><td>Intro / doble toque</td><td>Terminar perímetro o área</td></tr><tr><td>Esc</td><td>Volver a la herramienta Mano</td></tr></table>`);
+    ui.alert("Atajos de teclado", `<table class="kv"><tr><td>⌘/Ctrl + O</td><td>Abrir</td></tr><tr><td>⌘/Ctrl + S</td><td>Guardar</td></tr><tr><td>⌘/Ctrl + ⇧ + S</td><td>Guardar como</td></tr><tr><td>⌘/Ctrl + Z / Y</td><td>Deshacer / Rehacer</td></tr><tr><td>Ctrl/⌘ + clic</td><td>Seleccionar el párrafo (Mayús para añadir más)</td></tr><tr><td>⌘/Ctrl + C / X / V</td><td>Copiar / Cortar / Pegar comentario o páginas</td></tr><tr><td>⌘/Ctrl + B</td><td>Añadir marcador de la página actual</td></tr><tr><td>⌘/Ctrl + F</td><td>Buscar</td></tr><tr><td>⌘/Ctrl + P</td><td>Imprimir</td></tr><tr><td>⌘/Ctrl + + / − / 0</td><td>Acercar / Alejar / Ajustar</td></tr><tr><td>⌘/Ctrl + W</td><td>Cerrar documento</td></tr><tr><td>H / V</td><td>Mano / Selección de texto</td></tr><tr><td>Supr</td><td>Eliminar comentario seleccionado</td></tr><tr><td>Intro / doble toque</td><td>Terminar perímetro o área</td></tr><tr><td>Esc</td><td>Volver a la herramienta Mano</td></tr>${this._custom?.userShortcutRows() || ""}</table><p class="hint">Archivo › Personalizar atajos y favoritos, o el modo ★ Favoritos › Personalizar.</p>`);
   }
 
   // ---------------- despachador de órdenes ----------------
@@ -501,7 +508,7 @@ class App {
         return this.tools.set(t);
       }
       if (id.startsWith("f:")) return F.createField(this, id.slice(2));
-      const needDoc = !["open", "openUrl", "blank", "scan", "fromImages", "prefs", "about", "licenses", "help", "shortcuts", "compare", "compareVisual", "overlay", "combine", "signBatch", "bs:open"].includes(id);
+      const needDoc = !["open", "openUrl", "blank", "scan", "fromImages", "prefs", "about", "licenses", "help", "shortcuts", "customize", "compare", "compareVisual", "overlay", "combine", "signBatch", "batch", "library", "fCollect", "sigRequests", "aiConfig", "bs:open"].includes(id);
       if (needDoc && !d) return ui.toast("Abra un documento primero");
       switch (id) {
         case "open": return this.open();
@@ -523,6 +530,7 @@ class App {
         case "licenses": return this.licenses();
         case "help": return this.help();
         case "shortcuts": return this.shortcuts();
+        case "customize": return (await import("./ui/custom.js")).customize(this);
         case "undo": return d.undo();
         case "redo": return d.redo();
         case "find": return this.toggleSearch(true);
@@ -572,6 +580,12 @@ class App {
         case "certify": return PR.signDocument(this, { certify: true });
         case "validate": return PR.validate(this);
         case "ltv": return PR.addLtv(this);
+        case "docTimestamp": return PR.docTimestamp(this);
+        case "certEncrypt": return PR.certEncrypt(this);
+        case "ai": this.sidebar.open("ai"); return;
+        case "aiConfig": return (await import("./cmd/ai.js")).configure(this);
+        case "sigRequest": return (await import("./cmd/sigreq.js")).requestSignatures(this);
+        case "sigRequests": return (await import("./cmd/sigreq.js")).manageRequests(this);
         case "signBatch": return PR.signBatch(this);
         case "identity": return PR.certInfo(this);
         case "password": return PR.password(this);
@@ -625,6 +639,19 @@ class App {
         case "countCat": return PL.setCountCategory(this);
         case "countReport": return PL.countReport(this);
         case "measExport": return PL.exportMeasures(this);
+        case "fDetect": return (await import("./cmd/formauto.js")).autoDetect(this);
+        case "fCollect": return (await import("./cmd/formauto.js")).collectResponses(this);
+        case "batch": return (await import("./cmd/batch.js")).runBatch(this);
+        case "library": return (await import("./cmd/library.js")).openLibrary(this);
+        case "autoTag": return (await import("./cmd/a11y.js")).tagDocument(this);
+        case "enhanceScan": return (await import("./cmd/scanfix.js")).enhancePages(this);
+        case "pageSize": return (await import("./cmd/docpro.js")).pageSize(this);
+        case "pageLabels": return (await import("./cmd/docpro.js")).pageLabels(this);
+        case "batesPro": return (await import("./cmd/docpro.js")).batesNumbering(this);
+        case "autoLinks": return (await import("./cmd/docpro.js")).autoLinks(this);
+        case "pLinks": return this.sidebar.toggle("links");
+        case "pAttach": return this.sidebar.toggle("attach");
+        case "attachAdd": return (await import("./cmd/docpro.js")).addAttachments(this);
         case "bmAdd": return (await import("./cmd/bookmarks.js")).addBookmark(this);
         case "bmHeadings": return R.bookmarksFromHeadings(this);
         case "bmExport": return R.exportBookmarks(this);

@@ -14,7 +14,7 @@ function emWidth(text) { if (!measureCtx) { measureCtx = document.createElement(
 function winAnsi(str) { let o = ""; for (const ch of str) { let c = ch.codePointAt(0); if (c > 255) c = 63; if (c === 40 || c === 41 || c === 92) o += "\\" + String.fromCharCode(c); else if (c < 32 || c > 126) o += "\\" + c.toString(8).padStart(3, "0"); else o += String.fromCharCode(c); } return o; }
 
 /** Escribe palabras como texto invisible (modo 3) en espacio fz */
-function writeInvisible(doc, pageIndex, words) {
+export function writeInvisible(doc, pageIndex, words) {
   const po = doc.findPage(pageIndex); const { ctm } = pageCtm(po);
   const det = ctm[0] * ctm[3] - ctm[1] * ctm[2]; const inv = [ctm[3] / det, -ctm[1] / det, -ctm[2] / det, ctm[0] / det];
   const lin = (x, y) => [x * inv[0] + y * inv[2], x * inv[1] + y * inv[3]];

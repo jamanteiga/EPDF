@@ -230,20 +230,39 @@ export async function addLtv(app, { quiet = false } = {}) {
   ui.alert("Firma longeva (LTV)", msg);
 }
 
+/** Sello de tiempo del documento (DocTimeStamp, PAdES-LTA): no necesita certificado personal */
+export async function docTimestamp(app) {
+  const d = app.active; if (!d) return;
+  const tsa = settings.data.tsaUrl || LT.DEFAULT_TSA;
+  const ok0 = await ui.confirm("Sello de tiempo del documento",
+    `Se pide a la autoridad de sellado de tiempo (<b>${ui.esc(new URL(tsa).host)}</b>) un sello sobre <b>todo el documento</b>. Prueba que el PDF existía tal cual en esta fecha y, añadido tras «LTV», prolonga la validez de las firmas (PAdES-LTA).<br><br><small>Sólo se envía el resumen SHA-256 del documento, nunca el contenido. ${LT.netReady() ? "" : "Necesita el intermediario de ☰ Menú › Preferencias › Servicios de firma."}</small>`, "Sellar");
+  if (!ok0) return;
+  await forge(); const m = await mu(); await d.flushForms?.(true);
+  let ts;
+  const ok = await ui.run("Solicitando sello de tiempo…", () => d.modify("Sello de tiempo", async (bytes) => { const r = await P.timestampDocument(m, bytes, tsa); ts = r.ts; return r.bytes; }, { kind: "sign" }));
+  if (!ok) return;
+  await validate(app, true);
+  const save = await ui.confirm("Documento sellado", `Sello de tiempo: <b>${ts?.genTime ? fmtDate(ts.genTime) : ""}</b>${ts?.tsa ? " · " + ui.esc(ts.tsa) : ""}.<br><b>Guarde ahora</b> el documento.`, "Guardar ahora");
+  if (save) await app.cmd("save");
+}
+
 export function sigReportHtml(res) {
   if (!res.length) return `<div class="empty">Sin firmas digitales.</div>`;
   return res.map((s, k) => {
     const trusted = s.trust?.trusted;
     const revoked = s.revocation?.some(v => v.status === "revoked");
     const st = !s.ok || revoked ? "bad" : s.coversWholeFile && trusted ? "good" : "warn";
-    const title = revoked ? "Certificado REVOCADO" : !s.ok ? "Firma NO válida" : !s.coversWholeFile ? "Firma válida · documento modificado después" : trusted ? "Firma válida · emisor de confianza" : "Firma válida · emisor no reconocido";
+    const what = s.docTimeStamp ? "Sello de tiempo" : "Firma";
+    const title = revoked ? "Certificado REVOCADO" : !s.ok ? `${what} NO válid${s.docTimeStamp ? "o" : "a"}` : !s.coversWholeFile ? `${what} válid${s.docTimeStamp ? "o" : "a"} · documento modificado después` : trusted ? `${what} válid${s.docTimeStamp ? "o" : "a"} · emisor de confianza` : `${what} válid${s.docTimeStamp ? "o" : "a"} · emisor no reconocido`;
     const d = pdfDateToJs(s.date);
     return `<div class="sig ${st}"><div class="sh">${st === "good" ? "✔" : st === "warn" ? "⚠" : "✖"} ${title}</div>
       <div><b>${ui.esc(s.signer?.cn || s.signerName || "Desconocido")}</b></div>
       ${s.signer?.issuer ? `<div class="sm">Emisor: ${ui.esc(s.signer.issuer)}</div>` : ""}
       <div class="sm">Campo: ${ui.esc(s.name)} · ${d ? fmtDate(d) : ""}</div>
       ${s.reason ? `<div class="sm">Motivo: ${ui.esc(s.reason)}</div>` : ""}${s.location ? `<div class="sm">Lugar: ${ui.esc(s.location)}</div>` : ""}
+      ${s.docTimeStamp ? `<div class="sm"><b>Sello de tiempo del documento</b> (TSA): prueba que el PDF existía así en la fecha indicada</div>` : ""}
       ${s.dssAfter ? `<div class="sm">Información de validación (LTV) añadida después de firmar — permitido</div>` : ""}
+      ${s.sigsAfter ? `<div class="sm">Después sólo se han añadido otras firmas o sellos de tiempo — permitido</div>` : ""}
       <div class="sm">Integridad: ${s.integrity ? "correcta" : "ALTERADO"} · Firma criptográfica: ${s.signatureValid ? "correcta" : "incorrecta"} · ${ui.esc(s.subFilter || "")}</div>
       ${s.signer ? `<div class="sm">Certificado ${s.certValidNow ? "vigente" : "NO vigente hoy"} (hasta ${fmtDate(s.signer.notAfter)})</div>` : ""}
       ${s.trust ? `<div class="sm">Cadena de confianza: ${s.trust.trusted ? `<b class="good">válida</b> hasta ${ui.esc(s.trust.root)}` : `<b>no verificada</b> — ${ui.esc(s.trust.reason || "")}`}${s.trust.chain?.length > 1 ? `<br><small>${s.trust.chain.map(ui.esc).join(" → ")}</small>` : ""}</div>` : ""}
@@ -283,9 +302,79 @@ export async function password(app) {
   app.onDocChanged(d);
   ui.toast("Se cifrará al guardar 🔒", "ok");
 }
+// ================= CIFRADO CON CERTIFICADOS (Adobe.PubSec) =================
+/** Lee certificados X.509 (.cer/.crt/.der/.pem, uno o varios) */
+async function readCerts(file) {
+  const f = globalThis.forge; const buf = new Uint8Array(await readFile(file)); const txt = new TextDecoder("latin1").decode(buf);
+  if (/-----BEGIN CERTIFICATE-----/.test(txt)) return txt.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g).map(p => f.pki.certificateFromPem(p));
+  return [f.pki.certificateFromAsn1(f.asn1.fromDer(P.u8ToBin(buf)))];
+}
+const keyEnc = (c) => { const ku = c.getExtension("keyUsage"); return !ku || !!ku.keyEncipherment; };
+export async function certEncrypt(app) {
+  const d = app.active; if (!d) return;
+  await forge(); const PS = await import("../sign/pubsec.js");
+  const cur = d.protection?.kind === "cert" ? d.protection : null;
+  const me = app.cert;
+  const r = await ui.form("Cifrar con certificados", [
+    { name: "html", type: "html", html: `<div class="msg"><small>Sólo podrán abrir el documento las personas cuyo <b>certificado</b> elija, con su clave privada (su .p12/.pfx). No hay contraseña que compartir. Cifrado AES-256 (compatible con Adobe Acrobat). Se aplica <b>al guardar</b>.${d.sigCount ? " <b>Atención:</b> cifrar un documento firmado invalida las firmas." : ""}</small></div>` },
+    { name: "files", label: "Certificados de los destinatarios (.cer, .crt, .pem, .der)", type: "file", accept: ".cer,.crt,.pem,.der,application/x-x509-ca-cert,application/pkix-cert", multiple: true },
+    { name: "perms", label: "Permisos de los destinatarios", type: "select", value: settings.data.pubsecPerms || "forms", options: Object.entries(PS.PERM_LABEL).map(([k, l]) => [k, l]) },
+    { name: "html2", type: "html", html: me ? `<div class="certbox">Usted: <b>${ui.esc(me.info.cn)}</b></div>` : "" },
+    ...(me ? [{ name: "self", label: "Incluirme a mí (control total) para poder volver a abrirlo", type: "checkbox", value: true }]
+      : [{ name: "selfFile", label: "Su certificado .p12/.pfx (recomendado, para poder volver a abrirlo)", type: "file", accept: ".p12,.pfx,application/x-pkcs12" }, { name: "selfPass", label: "Contraseña de su certificado", type: "password", autocomplete: "off" }]),
+    ...(cur ? [{ name: "html3", type: "html", html: `<div class="msg"><small>Ahora se cifrará para: ${cur.recipients.map(x => ui.esc(x.label)).join(", ")}</small></div>` }, { name: "off", label: "Quitar el cifrado con certificados", type: "checkbox", value: false }] : []),
+  ], { okText: "Aplicar", wide: true });
+  if (!r) return;
+  if (r.off) { d.protection = null; app.onDocChanged(d); return ui.toast("El documento se guardará sin cifrar"); }
+  settings.data.pubsecPerms = r.perms; settings.save();
+  const recipients = []; const warn = [];
+  for (const f of r.files || []) {
+    try { for (const c of await readCerts(f)) { recipients.push({ cert: c, perms: PS.PERMS[r.perms], label: LT.nameOf(c.subject) }); if (!keyEnc(c)) warn.push(LT.nameOf(c.subject)); } }
+    catch (e) { return ui.alert("Certificados", `No se pudo leer «${ui.esc(f.name)}»: ${ui.esc(e.message)}`); }
+  }
+  let self = null;
+  if (me && r.self) self = me;
+  if (!me && r.selfFile?.length) {
+    try { self = P.loadP12(await readFile(r.selfFile[0]), r.selfPass || ""); app.cert = self; }
+    catch (e) { return ui.alert("Certificado", "No se pudo abrir su certificado: " + ui.esc(/mac|password|Invalid/i.test(e.message) ? "contraseña incorrecta." : e.message)); }
+  }
+  if (self && !recipients.some(x => x.cert.serialNumber === self.cert.serialNumber)) recipients.unshift({ cert: self.cert, perms: PS.PERMS.all, label: self.info.cn + " (usted)" });
+  if (!recipients.length) return ui.alert("Cifrar con certificados", "Añada al menos un certificado de destinatario.");
+  if (!self && !(await ui.confirm("Cifrar con certificados", "No se ha incluido usted como destinatario: <b>no podrá volver a abrir</b> el archivo cifrado (conserve el original). ¿Continuar?", "Continuar", true))) return;
+  d.protection = { kind: "cert", recipients };
+  app.onDocChanged(d);
+  ui.alert("Cifrar con certificados", `Se cifrará <b>al guardar</b> para:<br>${recipients.map(x => "• " + ui.esc(x.label)).join("<br>")}${warn.length ? `<p class="sm">⚠ ${warn.map(ui.esc).join(", ")}: el certificado no indica uso de «cifrado de clave»; algunos programas podrían no aceptarlo.</p>` : ""}<p class="sm">Para enviarlo use Archivo › Guardar como (o Compartir). El documento sigue abierto sin cifrar en ePDF.</p>`);
+}
+
+/** Abre un PDF cifrado con certificados pidiendo el .p12 del destinatario */
+export async function openPubSec(app, bytes, name = "") {
+  await forge(); const m = await mu(); const PS = await import("../sign/pubsec.js");
+  let who = []; try { who = PS.recipientsInfo(m, bytes); } catch (e) { throw new Error(e.message); }
+  let p12 = app.cert, tried = new Set();
+  for (;;) {
+    if (p12 && !tried.has(p12)) {
+      tried.add(p12);
+      try {
+        const r = await ui.run("Descifrando…", () => PS.decryptWithCert(m, bytes, p12));
+        if (r) { app.cert = p12; ui.toast(`Descifrado con el certificado de ${p12.info.cn}${r.perms != null ? " · permisos: " + PS.permsText(r.perms) : ""}`, "ok", 6000); return r.bytes; }
+      } catch (e) { if (e.code !== "NOT_RECIPIENT") throw e; if (p12 !== app.cert) ui.toast("Ese certificado no es destinatario del documento", "err", 5000); }
+    }
+    const f = await ui.form("Documento cifrado con certificado", [
+      { name: "html", type: "html", html: `<div class="msg">«${ui.esc(name)}» sólo se puede abrir con el certificado de uno de sus destinatarios:<br><small>${who.map(w => "• emitido por " + ui.esc(w.issuer) + " · nº " + ui.esc(w.serial)).join("<br>") || "?"}</small></div>` },
+      { name: "cfile", label: "Su certificado (.p12 / .pfx)", type: "file", accept: ".p12,.pfx,application/x-pkcs12" },
+      { name: "pass", label: "Contraseña del certificado", type: "password", autocomplete: "off" },
+    ], { okText: "Abrir" });
+    if (!f) throw new Error("Apertura cancelada");
+    if (!f.cfile?.length) continue;
+    try { p12 = P.loadP12(await readFile(f.cfile[0]), f.pass || ""); }
+    catch (e) { ui.toast("No se pudo abrir el certificado: " + (/mac|password|Invalid/i.test(e.message) ? "contraseña incorrecta" : e.message), "err", 5000); p12 = null; }
+  }
+}
+
 /** Aplica la protección a los bytes de salida */
 export async function applyProtection(d, bytes) {
   if (!d.protection) return bytes;
+  if (d.protection.kind === "cert") { await forge(); const PS = await import("../sign/pubsec.js"); return (await PS.encryptForCerts(await mu(), bytes, d.protection.recipients)).bytes; }
   const m = await mu(); const p = d.protection;
   let flags = PERM.access | PERM.printhq * (p.perms.print ? 1 : 0);
   if (p.perms.print) flags |= PERM.print; if (p.perms.copy) flags |= PERM.copy; if (p.perms.modify) flags |= PERM.modify;

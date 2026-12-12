@@ -156,7 +156,7 @@ export async function bookmarksFromHeadings(app) {
   if (!(await ui.confirm("Crear marcadores", `Se crearán ${cand.length} marcadores a partir de los encabezados detectados. ¿Continuar?`, "Crear"))) return;
   await d.withMu("Marcadores automáticos", (doc) => {
     const it = doc.outlineIterator(); while (it.item()) { if (it.next() !== 0 && !it.item()) break; }
-    for (const c of cand) { it.insert({ title: c.t, uri: doc.formatLinkURI({ type: "XYZ", chapter: 0, page: c.i, x: 0, y: c.y, width: 0, height: 0, zoom: 0 }), open: true }); }
+    for (const c of cand) { it.insert({ title: c.t, uri: doc.formatLinkURI({ type: "FitH", chapter: 0, page: c.i, x: 0, y: Math.max(0, c.y - 12), width: 0, height: 0, zoom: 0 }), open: true }); }
   });
   app.sidebar?.refresh("bookmarks");
 }
@@ -182,7 +182,7 @@ export async function accessibilityCheck(app) {
     <tr><td>${ok(!!dt)} Mostrar título en la ventana</td><td>${dt ? "Sí" : "No"}</td></tr>
     <tr><td>${ok(!!lang)} Idioma</td><td>${ui.esc(lang || "—")}</td></tr>
     <tr><td>${ok(tagged)} PDF etiquetado</td><td>${tagged ? "Sí" : "No (requiere herramienta de etiquetado)"}</td></tr>
-    <tr><td>${ok(!d.protection || d.protection.perms.copy)} Permite tecnologías de apoyo</td><td></td></tr></table>`,
+    <tr><td>${ok(!d.protection || d.protection.kind === "cert" || d.protection.perms.copy)} Permite tecnologías de apoyo</td><td></td></tr></table>`,
     [{ text: "Corregir título e idioma…", value: "fix" }, { text: "Cerrar", value: null, primary: true }]);
   if (r === "fix") return properties(app);
 }

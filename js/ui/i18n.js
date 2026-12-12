@@ -4,6 +4,16 @@
 import { settings } from "../core/engine.js";
 
 const GL = {
+  // 1.4
+  "Favoritos": "Favoritos", "Personalizar": "Personalizar", "Elegir favoritos": "Escoller favoritos", "Personalizar atajos y favoritos": "Personalizar atallos e favoritos",
+  "Atajos de teclado": "Atallos de teclado", "Restablecer": "Restablecer", "Asignar": "Asignar", "Filtrar órdenes…": "Filtrar ordes…",
+  "Bates": "Bates", "Enlace": "Ligazón", "Enlaces": "Ligazóns", "Enlaces auto": "Ligazóns auto", "Adjuntar": "Anexar", "Adjuntos": "Anexos",
+  "Tamaño": "Tamaño", "Etiquetas": "Etiquetas", "Detectar campos": "Detectar campos", "Recopilar": "Recompilar", "Lotes": "Lotes", "Biblioteca": "Biblioteca",
+  "Mejorar escaneo": "Mellorar escaneo", "Etiquetar": "Etiquetar", "Acciones por lotes": "Accións por lotes", "Biblioteca (buscar en muchos PDF)": "Biblioteca (buscar en moitos PDF)",
+  "Sello tiempo": "Selo tempo", "Cifrar cert.": "Cifrar cert.", "Pedir firmas": "Pedir sinaturas", "Solicitudes": "Solicitudes", "Solicitudes de firma": "Solicitudes de sinatura",
+  "Solicitar firmas": "Solicitar sinaturas", "Cifrar con certificados": "Cifrar con certificados", "Sello de tiempo del documento": "Selo de tempo do documento",
+  "Asistente IA": "Asistente IA", "Asistente IA (clave de API)": "Asistente IA (clave de API)", "Resumir": "Resumir", "Puntos clave": "Puntos clave", "Extraer datos": "Extraer datos", "Revisar": "Revisar",
+  "Pregunte sobre el documento…": "Pregunte sobre o documento…", "Recordar": "Lembrar", "Comprobar PDF devuelto…": "Comprobar PDF devolto…", "pendiente": "pendente", "Hecho": "Feito",
   // barra superior, modos y paneles
   "Toque para ir · ☐ para seleccionar · arrastre para reordenar": "Toque para ir · ☐ para seleccionar · arrastre para reordenar",
   "Certificar (impide cambios posteriores salvo rellenar formularios y firmar)": "Certificar (impide cambios posteriores agás encher formularios e asinar)",

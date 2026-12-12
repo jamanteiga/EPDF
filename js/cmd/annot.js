@@ -219,7 +219,7 @@ function winAnsiLit(str) {
   return o;
 }
 /** Escribe líneas de texto en el contenido. origin = punto de la línea base (fz). */
-export function writeText(doc, pageIndex, origin, lines, { size = 12, hex = "#000000", baseFont = "Helvetica", lineHeight = 1.2 } = {}) {
+export function writeText(doc, pageIndex, origin, lines, { size = 12, hex = "#000000", baseFont = "Helvetica", lineHeight = 1.2, cid = null } = {}) {
   const pageObj = doc.findPage(pageIndex);
   const { ctm } = pageCtm(pageObj);
   const det = ctm[0] * ctm[3] - ctm[1] * ctm[2];
@@ -232,13 +232,15 @@ export function writeText(doc, pageIndex, origin, lines, { size = 12, hex = "#00
   if (!res || res.isNull()) { res = doc.newDictionary(); pageObj.put("Resources", res); }
   else if (!pageObj.get("Resources") || pageObj.get("Resources").isNull()) { pageObj.put("Resources", res); }
   let fonts = res.get("Font"); if (!fonts || fonts.isNull()) { res.put("Font", doc.newDictionary()); fonts = res.get("Font"); }
-  const key = "EPDF" + baseFont.replace(/[^A-Za-z]/g, "");
-  if (fonts.get(key).isNull()) fonts.put(key, doc.addObject({ Type: "Font", Subtype: "Type1", BaseFont: baseFont, Encoding: "WinAnsiEncoding" }));
+  let key = "EPDF" + baseFont.replace(/[^A-Za-z]/g, "");
+  if (cid) { let k = 1; while (!fonts.get("EPDFO" + k).isNull()) k++; key = "EPDFO" + k; fonts.put(key, cid.ref); }
+  else if (fonts.get(key).isNull()) fonts.put(key, doc.addObject({ Type: "Font", Subtype: "Type1", BaseFont: baseFont, Encoding: "WinAnsiEncoding" }));
+  const enc = (t) => cid ? "<" + [...t].map(ch => cid.font.encodeCharacter(ch.codePointAt(0)).toString(16).padStart(4, "0")).join("") + ">" : "(" + winAnsiLit(t) + ")";
   const [r, g, b] = hexToRgb01(hex);
   let s = `q BT /${key} ${size.toFixed(2)} Tf ${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)} rg\n`;
   lines.forEach((t, i) => {
     const [x, y] = toPdf(origin[0], origin[1] + i * size * lineHeight);
-    s += `${u[0].toFixed(4)} ${u[1].toFixed(4)} ${v[0].toFixed(4)} ${v[1].toFixed(4)} ${x.toFixed(2)} ${y.toFixed(2)} Tm (${winAnsiLit(t)}) Tj\n`;
+    s += `${u[0].toFixed(4)} ${u[1].toFixed(4)} ${v[0].toFixed(4)} ${v[1].toFixed(4)} ${x.toFixed(2)} ${y.toFixed(2)} Tm ${enc(t)} Tj\n`;
   });
   s += "ET Q\n";
   appendContent(doc, pageObj, s);
@@ -255,17 +257,52 @@ export function appendContent(doc, pageObj, str, prepend = false) {
   pageObj.put("Contents", arr);
 }
 
+/** Fuente original del texto en un rectángulo (objeto Font de MuPDF), si está incrustada */
+export function originalFont(doc, pageIndex, rect) {
+  let font = null;
+  try { stext(doc, pageIndex).walk({ onChar(c, origin, f) { if (font || !c.trim()) return; if (origin[0] >= rect[0] - 1 && origin[0] <= rect[2] + 1 && origin[1] >= rect[1] - 1 && origin[1] <= rect[3] + 1) font = f; } }); } catch {}
+  return font;
+}
+const STD14 = /^(Helvetica|Arial|Times|Courier|Symbol|ZapfDingbats)([-,].*)?$/i;
+const usedCache = new WeakMap();
+/** Caracteres que el documento ya dibuja con esa fuente: en un subconjunto son los únicos con glifo seguro */
+function usedChars(doc, name) {
+  let m = usedCache.get(doc); if (!m) { m = new Map(); usedCache.set(doc, m); }
+  if (m.has(name)) return m.get(name);
+  const set = new Set(); const n = Math.min(doc.countPages(), 60);
+  for (let i = 0; i < n; i++) { try { stext(doc, i).walk({ onChar(c, o, f) { try { if (f.getName() === name) set.add(c); } catch {} } }); } catch {} }
+  m.set(name, set); return set;
+}
+/** ¿La fuente original tiene todos los caracteres del texto? (las fuentes incrustadas suelen ser subconjuntos) */
+export function fontCovers(doc, font, text) {
+  if (!font) return false;
+  let name = ""; try { name = font.getName(); } catch { return false; }
+  if (STD14.test(name)) return false; // fuente estándar no incrustada: se usa la equivalente
+  const used = usedChars(doc, name);
+  return [...new Set(text.replace(/\n/g, ""))].every(ch => ch === " " ? used.has(" ") || true : used.has(ch));
+}
+export const lastFontNote = { msg: "" };
+/** Prepara la fuente original para escribir (Identity-H) o null para usar la estándar más parecida */
+function cidFontFor(doc, font, text) {
+  lastFontNote.msg = "";
+  if (!font) return null;
+  let name = ""; try { name = font.getName(); } catch {}
+  if (STD14.test(name)) return null;
+  if (!fontCovers(doc, font, text)) { const used = usedChars(doc, name); const miss = [...new Set(text.replace(/[\s\n]/g, ""))].filter(ch => !used.has(ch)); lastFontNote.msg = `La fuente original («${name.replace(/^[A-Z]{6}\+/, "")}») está incrustada solo con los caracteres que usa el documento y le faltan ${miss.slice(0, 6).map(c => "«" + c + "»").join(" ")}${miss.length > 6 ? "…" : ""}: se ha usado la fuente estándar más parecida.`; return null; }
+  try { return { ref: doc.addFont(font), font }; } catch (e) { console.warn("addFont", e); return null; }
+}
 /** Sustituye el texto de una línea (redacción real + texto nuevo) */
 export function replaceLine(doc, pageIndex, line, newText, { hex = "#000000", sizeOverride = null } = {}) {
   const page = doc.loadPage(pageIndex);
   const [x0, y0, x1, y1] = line.rect;
   const h = y1 - y0;
+  const ofont = originalFont(doc, pageIndex, line.rect);
   const a = page.createAnnotation("Redact");
   a.setRect([x0 - 0.5, y0 + h * 0.08, x1 + 0.5, y1 - h * 0.08]); a.update();
   page.applyRedactions(false, 0, 0, 0);
   if (newText.trim()) {
     const size = sizeOverride || line.font?.size || h * 0.8;
-    writeText(doc, pageIndex, [line.x ?? x0, line.y ?? y1 - h * 0.2], newText.split("\n"), { size, hex, baseFont: stdFontFor(line.font) });
+    writeText(doc, pageIndex, [line.x ?? x0, line.y ?? y1 - h * 0.2], newText.split("\n"), { size, hex, baseFont: stdFontFor(line.font), cid: cidFontFor(doc, ofont, newText) });
   }
 }
 
@@ -357,11 +394,13 @@ export function paragraphAt(doc, pageIndex, x, y) {
 /** Sustituye un párrafo: elimina el texto original y escribe el nuevo ajustado al ancho */
 export function replaceBlock(m, doc, pageIndex, blk, newText, { hex } = {}) {
   const page = doc.loadPage(pageIndex);
+  const ofont = originalFont(doc, pageIndex, blk.rect);
   const a = page.createAnnotation("Redact"); a.setRect([blk.rect[0] - 0.5, blk.rect[1] + 0.5, blk.rect[2] + 0.5, blk.rect[3] - 0.5]); a.update();
   page.applyRedactions(false, 0, 0, 0);
   if (!newText.trim()) return;
   const baseFont = stdFontFor(blk.font);
-  const font = new m.Font(baseFont);
+  const cid = cidFontFor(doc, ofont, newText);
+  const font = cid ? cid.font : new m.Font(baseFont);
   const wOf = (s) => { let w = 0; for (const ch of s) { try { w += font.advanceGlyph(font.encodeCharacter(ch.codePointAt(0))); } catch { w += 0.5; } } return w * blk.size; };
   const maxW = (blk.rect[2] - blk.x) * 1.01;
   const out = [];
@@ -373,7 +412,7 @@ export function replaceBlock(m, doc, pageIndex, blk, newText, { hex } = {}) {
     }
     out.push(line);
   }
-  writeText(doc, pageIndex, [blk.x, blk.y], out, { size: blk.size, hex: hex || blk.color, baseFont, lineHeight: blk.lineHeight / blk.size });
+  writeText(doc, pageIndex, [blk.x, blk.y], out, { size: blk.size, hex: hex || blk.color, baseFont, lineHeight: blk.lineHeight / blk.size, cid });
 }
 
 // ---------- imágenes del contenido ----------

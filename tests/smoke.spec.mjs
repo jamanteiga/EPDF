@@ -214,3 +214,68 @@ test("Ctrl+B añade marcador de la página actual y se pueden anidar", async ({ 
   await cmd(page, "undo"); await page.waitForTimeout(600);
   expect(await tree()).toEqual(["Capítulo 1[1.1 Datos]", "Anexo"]);
 });
+
+// ---------- 1.4 ----------
+test("cambiar tamaño de página, Bates y etiquetas", async ({ page }) => {
+  await open(page, "plano_A.pdf");
+  await cmd(page, "pageSize"); await modal(page, { size: "A4" });
+  const b = await page.evaluate(async () => { const d = await window.epdf.active.muDoc(); return d.loadPage(0).getBounds().map(Math.round); });
+  expect(Math.max(b[2], b[3])).toBe(842);
+  await cmd(page, "batesPro"); await modal(page, { prefix: "EXP-" });
+  const t = await page.evaluate(async () => (await window.epdf.active.muDoc()).loadPage(0).toStructuredText().asText());
+  expect(t).toMatch(/EXP-0*1/);
+});
+
+test("atajo de teclado propio y modo Favoritos", async ({ page }) => {
+  await open(page, "form.pdf");
+  await cmd(page, "customize");
+  const m = page.locator(".modal").last();
+  await m.locator(".cfind").fill("marca agua"); await m.locator(".clist input").first().check();
+  await m.locator('.tabs button[data-t="keys"]').click(); await m.locator(".kfind").fill("marca agua"); await m.locator(".klist button[data-id]").first().click();
+  await page.keyboard.press("Control+Shift+M"); await m.locator(".modal-f .primary").click();
+  await page.locator('#modes button[data-mode="fav"]').click();
+  await expect(page.locator("#ctxbar")).toContainText("Marca agua");
+  await page.keyboard.press("Control+Shift+M");
+  await expect(page.locator(".modal .modal-h").last()).toContainText("Marca de agua");
+});
+
+test("cifrar con certificado y volver a abrir con el .p12", async ({ page }) => {
+  await open(page, "form.pdf");
+  await cmd(page, "certEncrypt"); await modal(page, { selfFile: FX + "test.p12", selfPass: "1234" });
+  await page.locator(".modal").last().locator(".modal-f .primary").click();
+  const ok = await page.evaluate(async () => { const PS = await import("/js/sign/pubsec.js"); const o = await window.epdf.outputBytes(); window._enc = o; return PS.isPubSec(o); });
+  expect(ok).toBe(true);
+  await page.evaluate(() => { window.epdf.cert = null; window.epdf.openBytes(window._enc, "cifrado.pdf"); });
+  await modal(page, { cfile: FX + "test.p12", pass: "1234" });
+  await expect(page.locator(".dtab.on")).toContainText("cifrado");
+  expect(await page.evaluate(() => window.epdf.active.numPages)).toBe(4);
+});
+
+test("pedir firmas: campos por firmante y seguimiento al volver firmado", async ({ page }) => {
+  await open(page, "form.pdf");
+  await cmd(page, "sigRequest");
+  const dl = page.waitForEvent("download");
+  await modal(page, { n0: "Ana Pérez", e0: "ana@example.com", n1: "Luis Gómez", e1: "luis@example.com" });
+  await dl; await page.locator(".modal").last().locator(".modal-f .primary").click();
+  await page.evaluate(async () => {
+    const P = await import("/js/sign/pades.js"); const { mu, forge } = await import("/js/core/engine.js"); await forge(); const m = await mu();
+    const p12 = P.loadP12(await (await fetch("/tests/fixtures/test.p12")).arrayBuffer(), "1234");
+    const out = await P.signWithP12(m, await window.epdf.active.currentBytes(), p12, { existingField: "Firma_Ana_Perez", signerName: p12.info.cn, lines: ["Firmado"] });
+    await window.epdf.openBytes(out, "devuelto.pdf");
+  });
+  await expect(page.locator("#toast")).toContainText("1/2 firmas");
+});
+
+test("asistente IA con respuesta simulada y citas de página", async ({ page }) => {
+  const sse = (t) => [{ type: "message_start", message: { usage: {} } }, { type: "content_block_delta", delta: { type: "text_delta", text: t } }, { type: "message_stop" }].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+  let body = null;
+  await page.route("https://api.anthropic.com/**", async (r) => { body = JSON.parse(r.request().postData()); await r.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "access-control-allow-origin": "*" }, body: sse("Potencia **125 kW** [p. 4].") }); });
+  await open(page, "form.pdf");
+  await page.evaluate(async () => { const { settings } = await import("/js/core/engine.js"); settings.data.aiKey = "sk-ant-x"; });
+  await cmd(page, "ai");
+  await page.locator('#sidebar [data-q="sum"]').click();
+  await expect(page.locator("#sidebar .aicite")).toHaveText("p. 4");
+  await page.locator("#sidebar .aicite").click();
+  await expect.poll(() => page.evaluate(() => window.epdf.active.viewer.current)).toBe(3);
+  expect(body.messages[0].content[0].cache_control.type).toBe("ephemeral");
+});

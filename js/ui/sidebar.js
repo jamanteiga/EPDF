@@ -9,7 +9,7 @@ import * as A from "../cmd/annot.js";
 import * as O from "../cmd/organize.js";
 import * as PL from "../cmd/plans.js";
 
-const PANELS = [["thumbs", "layout-grid", "Miniaturas"], ["bookmarks", "bookmark", "Marcadores"], ["comments", "message-square", "Comentarios"], ["sigs", "signature", "Firmas"], ["layers", "layers", "Capas"]];
+const PANELS = [["thumbs", "layout-grid", "Miniaturas"], ["bookmarks", "bookmark", "Marcadores"], ["comments", "message-square", "Comentarios"], ["sigs", "signature", "Firmas"], ["layers", "layers", "Capas"], ["attach", "paperclip", "Adjuntos"], ["links", "link", "Enlaces"], ["ai", "sparkles", "Asistente IA"]];
 
 export class Sidebar {
   constructor(app) {
@@ -45,6 +45,9 @@ export class Sidebar {
       else if (id === "bookmarks") await this.fillBookmarks(d, c, act);
       else if (id === "comments") await this.fillComments(d, c);
       else if (id === "layers") await PL.fillLayers(this, d, c, act);
+      else if (id === "attach") await (await import("../cmd/docpro.js")).fillAttachments(this, d, c, act);
+      else if (id === "links") await (await import("../cmd/docpro.js")).fillLinks(this, d, c, act);
+      else if (id === "ai") await (await import("../cmd/ai.js")).fillPanel(this, d, c, act);
       else if (id === "sigs") { const r = this.sigRes.get(d.id); if (r) c.innerHTML = sigReportHtml(r); else { c.innerHTML = '<div class="empty">Comprobando…</div>'; const res = await validate(this.app, true); c.innerHTML = sigReportHtml(res || []); } }
     } catch (e) { console.error(e); c.innerHTML = `<div class="empty">Error: ${ui.esc(e.message)}</div>`; }
   }

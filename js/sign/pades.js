@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { fzRectToPdf, pageCtm } from "../core/geom.js";
 import { TRUST_ES } from "./trust-es.js";
-import { addSignatureTimestamp, timestampOf, attrVal, nameOf } from "./ltv.js";
+import { addSignatureTimestamp, timestampOf, attrVal, nameOf, requestTimestamp, parseTimestampToken } from "./ltv.js";
 
 const F = () => globalThis.forge;
 const PLACEHOLDER_BYTES = 20480;
@@ -191,7 +191,10 @@ export function preparePdf(mupdf, bytes, opts) {
   }
 
   const zeros = new Uint8Array(PLACEHOLDER_BYTES);
-  const sig = doc.addObject({
+  const sig = doc.addObject(opts.docTimeStamp ? {
+    Type: "DocTimeStamp", Filter: "Adobe.PPKLite", SubFilter: "ETSI.RFC3161",
+    ByteRange: [0, BR_PLACEHOLDER, BR_PLACEHOLDER, BR_PLACEHOLDER],
+  } : {
     Type: "Sig", Filter: "Adobe.PPKLite", SubFilter: "ETSI.CAdES.detached",
     ByteRange: [0, BR_PLACEHOLDER, BR_PLACEHOLDER, BR_PLACEHOLDER],
     M: `(${pdfDate()})`,
@@ -201,7 +204,7 @@ export function preparePdf(mupdf, bytes, opts) {
   if (opts.reason) sig.put("Reason", doc.newString(opts.reason));
   if (opts.location) sig.put("Location", doc.newString(opts.location));
   if (opts.contact) sig.put("ContactInfo", doc.newString(opts.contact));
-  sig.put("Prop_Build", { App: { Name: "ePDF" } });
+  if (!opts.docTimeStamp) sig.put("Prop_Build", { App: { Name: "ePDF" } });
 
   const root = doc.getTrailer().get("Root");
   if (opts.certify) {
@@ -320,6 +323,59 @@ export async function signWithP12(mupdf, bytes, p12, opts) {
   return prep.embed(cms);
 }
 
+/** Sello de tiempo del documento (PAdES DocTimeStamp, ETSI.RFC3161): sella todo el PDF sin certificado personal */
+export async function timestampDocument(mupdf, bytes, tsaUrl) {
+  const prep = await preparePdfForSigning(mupdf, bytes, { docTimeStamp: true, fieldName: "SelloTiempo" });
+  const ts = await requestTimestamp(u8ToBin(prep.signedData), tsaUrl);
+  const tok = binToU8(F().asn1.toDer(ts.token).getBytes());
+  return { bytes: prep.embed(tok), ts };
+}
+
+/** ¿Las revisiones posteriores a `end` sólo añaden firmas, sellos de tiempo o datos de validación? */
+export function onlySignaturesAfter(mupdf, bytes, end) {
+  const seg = latin(bytes.subarray(end));
+  let prev, cur;
+  try { prev = mupdf.Document.openDocument(bytes.slice(0, end), "application/pdf").asPDF(); cur = mupdf.Document.openDocument(bytes, "application/pdf").asPDF(); } catch { return false; }
+  try {
+    const n0 = prev.countObjects();
+    const touched = new Set(); const re = /(\d+)\s+\d+\s+obj\b/g; let mm;
+    while ((mm = re.exec(seg))) if (+mm[1] < n0) touched.add(+mm[1]);
+    if (!touched.size) return true;
+    const str = (o) => { try { return !o || o.isNull() ? "" : o.toString(true, true); } catch { return "?"; } };
+    const same = (a, b, skip) => { // diccionarios iguales salvo las claves de `skip`
+      const ka = new Map(), kb = new Map();
+      a.forEach((v, k) => { if (!skip.includes(k)) ka.set(k, str(v)); }); b.forEach((v, k) => { if (!skip.includes(k)) kb.set(k, str(v)); });
+      if (ka.size !== kb.size) return false;
+      for (const [k, v] of ka) if (kb.get(k) !== v) return false;
+      return true;
+    };
+    const isSigWidget = (o) => { try { const ft = o.getInheritable ? o.getInheritable("FT") : o.get("FT"); return !ft.isNull() && ft.asName() === "Sig"; } catch { return false; } };
+    const onlyAddsSigs = (a, b) => { // arrays: b = a + widgets/campos de firma
+      const refs = new Set(); if (a && a.isArray()) a.forEach(x => refs.add(str(x)));
+      const seen = new Set(); let ok = true;
+      if (b && b.isArray()) b.forEach(x => { const k = str(x); seen.add(k); if (!refs.has(k) && !isSigWidget(x.resolve ? x.resolve() : x)) ok = false; });
+      for (const k of refs) if (!seen.has(k)) ok = false;
+      return ok;
+    };
+    const proot = prev.getTrailer().get("Root"); const acroRef = proot.get("AcroForm");
+    const acroNum = acroRef && acroRef.isIndirect() ? acroRef.asIndirect() : -1;
+    for (const num of touched) {
+      const a = prev.newIndirect(num).resolve(), b = cur.newIndirect(num).resolve();
+      if (!a.isDictionary() || !b.isDictionary()) return false;
+      const type = a.get("Type").isNull() ? "" : a.get("Type").asName();
+      if (type === "Catalog") { if (!same(a, b, ["AcroForm", "DSS", "Perms"])) return false; const af = b.get("AcroForm"); if (!af.isIndirect()) { if (!onlyAddsSigs(a.get("AcroForm").get("Fields"), af.get("Fields"))) return false; } continue; }
+      if (type === "Page") { if (!same(a, b, ["Annots"]) || !onlyAddsSigs(a.get("Annots"), b.get("Annots"))) return false; continue; }
+      if (num === acroNum) { if (!same(a, b, ["Fields", "SigFlags", "DA", "DR"]) || !onlyAddsSigs(a.get("Fields"), b.get("Fields"))) return false; continue; }
+      if (type === "Sig" || type === "DocTimeStamp" || isSigWidget(a)) {
+        // un campo de firma vacío que se rellena: sólo cambian V, AP y F
+        if (!same(a, b, ["V", "AP", "F"])) return false; const v0 = a.get("V"); if (v0 && !v0.isNull()) return false; continue;
+      }
+      return false;
+    }
+    return true;
+  } finally { try { prev.destroy?.(); cur.destroy?.(); } catch {} }
+}
+
 // ---------- cadena de confianza ----------
 let _trust = null;
 function trustStore() {
@@ -390,6 +446,8 @@ export async function verifySignatures(mupdf, bytes, extraRoots = []) {
       r.reason = g("Reason"); r.location = g("Location"); r.date = g("M"); r.signerName = g("Name");
       r.coversWholeFile = br[2] + br[3] === bytes.length;
       if (!r.coversWholeFile && onlyDssAfter(bytes, br[2] + br[3])) { r.coversWholeFile = true; r.dssAfter = true; }
+      if (!r.coversWholeFile && onlySignaturesAfter(mupdf, bytes, br[2] + br[3])) { r.coversWholeFile = true; r.sigsAfter = true; }
+      r.docTimeStamp = r.subFilter === "ETSI.RFC3161";
       const data = new Uint8Array(br[1] + br[3]);
       data.set(bytes.subarray(br[0], br[0] + br[1]), 0); data.set(bytes.subarray(br[2], br[2] + br[3]), br[1]);
       let contents = v.get("Contents").asByteString();
@@ -409,7 +467,7 @@ export async function verifySignatures(mupdf, bytes, extraRoots = []) {
       if (si[p].tagClass === A.Class.CONTEXT_SPECIFIC && si[p].type === 0) { signedAttrs = si[p]; p++; }
       const sigAlg = A.derToOid(si[p].value[0].value); p++;
       const sigBytes = si[p].value;
-      try { r.timestamp = timestampOf(si, sigBytes); } catch (e) { r.timestamp = { ok: false, error: e.message }; }
+      if (!r.docTimeStamp) { try { r.timestamp = timestampOf(si, sigBytes); } catch (e) { r.timestamp = { ok: false, error: e.message }; } }
       // localizar certificado firmante
       let signer = certs[0];
       if (sid.type === A.Type.SEQUENCE) {
@@ -420,7 +478,18 @@ export async function verifySignatures(mupdf, bytes, extraRoots = []) {
       r.signer = certInfo(signer);
       const mdName = { [OID.sha256]: "sha256", [OID.sha1]: "sha1", [OID.sha384]: "sha384", [OID.sha512]: "sha512" }[digAlg] || "sha256";
       const mkmd = () => forge.md[mdName].create();
-      const contentDigest = mkmd().update(u8ToBin(data)).digest().getBytes();
+      let signedContent = u8ToBin(data);
+      if (r.docTimeStamp) {
+        // el TimeStampToken firma el TSTInfo; el TSTInfo contiene el resumen del PDF
+        const eci = sd[2].value; const c = eci[1].value[0];
+        signedContent = typeof c.value === "string" ? c.value : c.value.map(x => x.value).join("");
+        const info = parseTimestampToken(asn);
+        const h = (n) => forge.md[n].create().update(u8ToBin(data)).digest().getBytes();
+        r.timestamp = { ...info, ok: info.imprint === h("sha256") || info.imprint === h("sha1") || info.imprint === h("sha512") };
+        r.imprintOk = r.timestamp.ok; r.signerName = info.tsa;
+        if (info.genTime) r.signingTime = info.genTime;
+      }
+      const contentDigest = mkmd().update(signedContent).digest().getBytes();
       let toVerify, mdForSig;
       if (signedAttrs) {
         let md = null;
@@ -432,7 +501,8 @@ export async function verifySignatures(mupdf, bytes, extraRoots = []) {
         r.integrity = md === contentDigest;
         const setAsn = A.create(A.Class.UNIVERSAL, A.Type.SET, true, signedAttrs.value);
         toVerify = A.toDer(setAsn).getBytes();
-      } else { r.integrity = true; toVerify = u8ToBin(data); }
+      } else { r.integrity = true; toVerify = signedContent; }
+      if (r.docTimeStamp) r.integrity = r.integrity && r.imprintOk;
       mdForSig = mkmd(); mdForSig.update(toVerify);
       let sigOk = false;
       try { sigOk = signer.publicKey.verify(mdForSig.digest().getBytes(), sigBytes); } catch (e) { r.errors.push("Algoritmo no soportado para verificar (" + sigAlg + ")"); }

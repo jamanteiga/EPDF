@@ -54,6 +54,9 @@ export async function insertPages(app) {
 export async function imagesToPages(app, at = null, files = null) {
   const d = app.active;
   files = files || await pickFiles({ accept: "image/*", multiple: true }); if (!files.length) return;
+  const SF = await import("./scanfix.js");
+  const sf = await SF.askOptions(`Imágenes a PDF (${files.length})`); if (!sf) return;
+  if (sf.on) { const out = await ui.run("Mejorando imágenes…", async (b) => { const r = []; for (const [k, f] of files.entries()) { b.set(`Imagen ${k + 1} de ${files.length}…`, k / files.length); r.push(await SF.enhanceFile(f, sf)); } return r; }); if (!out) return; files = out; }
   const PL = await pdflib();
   const out = await PL.PDFDocument.create();
   for (const f of files) {

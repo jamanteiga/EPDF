@@ -9,13 +9,13 @@ import { icon } from "../ui/icons.js";
 async function copyText(t) { try { await navigator.clipboard.writeText(t); ui.toast("Texto copiado", "ok", 1800); } catch { ui.alert("Copiar", `<textarea style="width:100%;height:220px">${ui.esc(t)}</textarea><p class="sm">Selecciónelo y cópielo.</p>`); } }
 
 const SVGNS = "http://www.w3.org/2000/svg";
-const DRAG = new Set(["ocrzone", "highlight", "underline", "strikeout", "squiggly", "rect", "ellipse", "line", "arrow", "distance", "textbox", "redact", "crop", "snapshot", "sigrect", "image", "field", "annsel", "calib", "editimg"]);
+const DRAG = new Set(["link", "ocrzone", "highlight", "underline", "strikeout", "squiggly", "rect", "ellipse", "line", "arrow", "distance", "textbox", "redact", "crop", "snapshot", "sigrect", "image", "field", "annsel", "calib", "editimg"]);
 const TAP = new Set(["count", "note", "typewriter", "addtext", "edittext", "eraser", "editpara", "perimeter", "area", "angle"]);
 const POLY = new Set(["perimeter", "area", "angle"]);
-const ONESHOT = new Set(["ocrzone", "sigrect", "crop", "snapshot", "image"]);
+const ONESHOT = new Set(["link", "ocrzone", "sigrect", "crop", "snapshot", "image"]);
 const MARKUP = { highlight: "Highlight", underline: "Underline", strikeout: "StrikeOut", squiggly: "Squiggly" };
 export const TOOL_NAMES = {
-  para: "Seleccionar párrafo", ocrzone: "Zona a tabla", count: "Contar símbolos", calib: "Calibrar escala", perimeter: "Perímetro", area: "Área", angle: "Ángulo", editpara: "Editar párrafo", editimg: "Editar imágenes",
+  link: "Crear enlace", para: "Seleccionar párrafo", ocrzone: "Zona a tabla", count: "Contar símbolos", calib: "Calibrar escala", perimeter: "Perímetro", area: "Área", angle: "Ángulo", editpara: "Editar párrafo", editimg: "Editar imágenes",
   hand: "Mano", select: "Selección de texto", annsel: "Seleccionar comentarios", highlight: "Resaltar", underline: "Subrayar", strikeout: "Tachar", squiggly: "Ondulado",
   rect: "Rectángulo", ellipse: "Elipse", line: "Línea", arrow: "Flecha", distance: "Distancia", ink: "Lápiz", note: "Nota", typewriter: "Máquina de escribir",
   textbox: "Cuadro de texto", addtext: "Añadir texto", edittext: "Editar texto", eraser: "Borrador", redact: "Marcar para censurar", crop: "Recortar",
@@ -43,6 +43,7 @@ export class Tools {
   get viewer() { return this.app.active?.viewer; }
 
   set(tool, opts = {}) {
+    if (this.opts?.onCancel) { const c = this.opts.onCancel; this.opts.onCancel = null; c(); }
     this.prev = ONESHOT.has(this.tool) ? this.prev : this.tool;
     if (this.poly) this.polyCancel();
     if (POLY.has(tool) && !opts.hint) opts = { ...opts, hint: tool === "angle" ? "toque tres puntos: extremo, vértice y extremo" : "toque los vértices · doble toque o Intro para terminar" };
@@ -208,6 +209,7 @@ export class Tools {
       case "distance": if (s.moved) await d.withMu("Distancia", (doc) => MS.addDistance(this.app, doc, i, s.start, s.last), { silent: true }); return;
       case "calib": if (s.moved) { await MS.finishCalibration(this.app, p, s.start, s.last); this.set("distance"); } return;
       case "perimeter": case "area": case "angle": return this.polyPoint(p, s.start);
+      case "link": { const r = this.rectOf(s, 4); if (r) { const DP = await import("../cmd/docpro.js"); await DP.createLinkAt(this.app, i, r); } return; }
       case "ocrzone": { const r = this.rectOf(s, 6); if (r) { const Z = await import("../cmd/zone.js"); await Z.extract(this.app, i, r); } return; }
       case "count": await d.withMu("Contar", (doc) => PL.addCountMark(doc, i, s.start), { silent: true }); return PL.countToast(this.app);
       case "editpara": {
@@ -217,6 +219,7 @@ export class Tools {
         const txt = await this.inlineEditor(p, blk.rect, blk.text, blk.size, blk.color, true, false);
         if (txt == null || txt.trim() === blk.text) return;
         await d.withMu("Editar párrafo", (doc, m) => { A.replaceBlock(m, doc, i, blk, txt); });
+        if (A.lastFontNote.msg) ui.toast(A.lastFontNote.msg, "info", 6000);
         return;
       }
       case "line": case "arrow": if (s.moved) await d.withMu(TOOL_NAMES[t], (doc) => { A.addLine(doc, i, s.start, s.last, color, this.opts.width || (t === "distance" ? 1 : 2), t !== "line", t === "distance" ? this.fmtDist(s.start, s.last) : ""); }, { silent: true }); return;
@@ -247,6 +250,7 @@ export class Tools {
         const txt = await this.inlineEditor(p, line.rect, line.text, size, "#000000", false, true);
         if (txt == null || txt === line.text) return;
         await d.withMu("Editar texto", (doc) => { A.replaceLine(doc, i, line, txt, { hex: this.opts.color || "#000000" }); });
+        if (A.lastFontNote.msg) ui.toast(A.lastFontNote.msg, "info", 6000);
         return;
       }
       case "eraser": {
@@ -266,7 +270,7 @@ export class Tools {
         return;
       }
       case "crop": case "snapshot": case "sigrect": case "field": {
-        const r = this.rectOf(s, 6); const cb = this.opts.onRect; this.done();
+        const r = this.rectOf(s, 6); const cb = this.opts.onRect; this.opts.onCancel = null; this.done();
         if (!r) return ui.toast("Arrastre para dibujar un rectángulo");
         await cb?.(p, r);
         return;
@@ -280,7 +284,7 @@ export class Tools {
     return new Promise((resolve) => {
       const l = v.fzRectToLocal(p, rectFz);
       const ta = document.createElement("textarea"); ta.className = "inline-ed" + (box ? " box" : "");
-      ta.value = value; ta.spellcheck = true;
+      ta.value = value; ta.spellcheck = true; ta.lang = (settings.data.lang === "gl" ? "gl" : "es"); ta.setAttribute("autocorrect", "on");
       Object.assign(ta.style, { left: l[0] + "px", top: l[1] + "px", width: Math.max(80, l[2] - l[0] + 30) + "px", minHeight: Math.max(20, l[3] - l[1]) + "px", fontSize: sizePt * v.scale + "px", color });
       if (single) ta.rows = 1;
       p.div.appendChild(ta);

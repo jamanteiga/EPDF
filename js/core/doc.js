@@ -32,6 +32,14 @@ export class EpdfDoc {
   async load(first = false) {
     const old = this.pdf;
     let password;
+    if (first && !this.pubsec) {
+      const PS = await import("../sign/pubsec.js");
+      if (PS.isPubSec(this.bytes)) {
+        const PR = await import("../cmd/protect.js");
+        this.bytes = await PR.openPubSec(this.app, this.bytes, this.name);
+        this.savedBytes = this.bytes; this.wasEncrypted = true; this.pubsec = true;
+      }
+    }
     for (;;) {
       try {
         const task = pdfjsLib.getDocument({ ...PDFJS_OPTS, data: this.bytes.slice(), password });

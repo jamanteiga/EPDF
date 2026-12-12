@@ -404,3 +404,65 @@ body.nodoc #topact .savegrp { display: none; }
 .bmi .bpg { color: var(--muted, #6b7280); font-size: 11px; min-width: 22px; text-align: right; }
 .bmi .bmm { opacity: .55; } .bmi:hover .bmm { opacity: 1; }
 ul.bm ul.bm { padding-left: 14px; }
+/* ---- enlaces, adjuntos, accesibilidad ---- */
+.lnk { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.lnk .lt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.lnk .lt small { color: var(--muted); margin-left: 4px; } .lnk .ic { width: 15px; height: 15px; flex: none; }
+.alts { max-height: 60vh; overflow: auto; }
+.altrow { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.altrow img, .altrow .noimg { width: 90px; height: 70px; object-fit: contain; background: #f3f4f6; border-radius: 6px; flex: none; display: grid; place-items: center; font-size: 12px; color: var(--muted); }
+.altrow > div { flex: 1; display: flex; flex-direction: column; gap: 4px; } .altrow input:not([type]) { width: 100%; }
+
+/* Personalizar (atajos y favoritos) */
+.cust .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.cust .tabs button { border: 1px solid var(--line, #ccc); background: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; color: inherit; }
+.cust .tabs button.on { background: var(--accent, #1e66d0); color: #fff; border-color: transparent; }
+.cust .cgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 640px) { .cust .cgrid { grid-template-columns: 1fr; } }
+.cust .clist, .cust .klist { max-height: 46vh; overflow: auto; border: 1px solid var(--line, #ddd); border-radius: 6px; padding: 4px; margin-top: 6px; }
+.cust .cfind, .cust .kfind { width: 100%; }
+.cust .cgrp { font-weight: 600; font-size: 12px; opacity: .7; margin: 8px 4px 2px; }
+.cust .crow { display: flex; align-items: center; gap: 6px; padding: 2px 4px; cursor: pointer; }
+.cust .crow svg, .cust .csel svg, .cust .ktab svg { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
+.cust .csel { margin: 6px 0 0; padding-left: 22px; max-height: 46vh; overflow: auto; }
+.cust .csel li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.cust .csel li span { flex: 1; }
+.cust .csel button { border: none; background: none; cursor: pointer; color: inherit; opacity: .7; padding: 2px 4px; }
+.cust .ktab { width: 100%; border-collapse: collapse; }
+.cust .ktab th { text-align: left; font-size: 12px; opacity: .7; padding: 8px 4px 2px; }
+.cust .ktab td { padding: 3px 4px; border-top: 1px solid var(--line, #eee); }
+.cust .ktab td.kk { white-space: nowrap; }
+.cust kbd { display: inline-block; border: 1px solid var(--line, #bbb); border-radius: 4px; padding: 1px 5px; font-size: 12px; cursor: pointer; margin: 1px; }
+.btn.sm { padding: 2px 8px; font-size: 12px; }
+
+/* Solicitudes de firma */
+.sreqc { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+.sreqc.done { border-color: var(--ok); }
+.sreqh { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
+.sreqh small { color: var(--muted); }
+.sreqst { margin-left: auto; font-weight: 600; }
+.sreqb { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+.sreq td:last-child { white-space: nowrap; }
+
+/* Asistente IA */
+.ai { display: flex; flex-direction: column; gap: 8px; height: 100%; }
+.aiq { display: flex; flex-wrap: wrap; gap: 4px; }
+.aiq .btn svg { width: 14px; height: 14px; vertical-align: -2px; }
+.aimsgs { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 8px; min-height: 120px; }
+.aimsg { border-radius: 10px; padding: 8px 10px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.aimsg.user { background: var(--accent-soft); align-self: flex-end; max-width: 90%; }
+.aimsg.assistant { background: var(--panel); border: 1px solid var(--line); }
+.aimsg.busy::after { content: "…"; animation: aiblink 1s infinite; }
+@keyframes aiblink { 50% { opacity: .2; } }
+.aimsg h4 { margin: 8px 0 4px; font-size: 13px; }
+.aimsg p { margin: 4px 0; } .aimsg ul, .aimsg ol { margin: 4px 0; padding-left: 18px; }
+.aitab { border-collapse: collapse; font-size: 12px; margin: 6px 0; width: 100%; }
+.aitab th, .aitab td { border: 1px solid var(--line); padding: 2px 4px; text-align: left; vertical-align: top; }
+.aicite { color: var(--accent); cursor: pointer; text-decoration: underline; white-space: nowrap; }
+.aiact { display: flex; gap: 4px; align-items: center; margin-top: 4px; }
+.aiact small { color: var(--muted); }
+.aiin { display: flex; gap: 6px; align-items: flex-end; }
+.aiin textarea { flex: 1; resize: vertical; min-height: 40px; }
+.ainote { font-size: 11px; color: var(--muted); }
+.aimsg .aitab { display: block; overflow-x: auto; overflow-wrap: normal; }
+.aitab th, .aitab td { overflow-wrap: normal; word-break: normal; min-width: 3em; }
